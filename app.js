@@ -52,6 +52,39 @@ function listen() {
   sb.realtime.setAuth().then(() => ch.subscribe());
 }
 
+// ---------- 소리: 파일 없이 만들어 낸다. 역할을 드러내는 소리는 결과 전에 내지 않는다 ----------
+const Sound = (() => {
+  let ac, off = store.get('mute') === '1';
+  const btn = $('#mute'), label = () => { btn.textContent = off ? '소리 꺼짐' : '소리 켜짐'; btn.setAttribute('aria-pressed', String(!off)); };
+  const ready = () => { if (off) return null; try { ac ||= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); return ac.state === 'closed' ? null : ac; } catch { return null; } };
+  addEventListener('pointerdown', ready, {passive: true}); label();
+  function tone(freq, at, len, vol = .12, type = 'triangle', to) {
+    const c = ready(); if (!c || c.state !== 'running') return; const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + at;
+    o.type = type; o.frequency.setValueAtTime(freq, t); if (to) o.frequency.exponentialRampToValueAtTime(to, t + len);
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + .008); g.gain.exponentialRampToValueAtTime(.0001, t + len); o.connect(g).connect(c.destination); o.start(t); o.stop(t + len + .02);
+  }
+  function rustle(at, len, vol = .08, hz = 2600) {
+    const c = ready(); if (!c || c.state !== 'running') return; const b = c.createBuffer(1, Math.ceil(c.sampleRate * len), c.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 2;
+    const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(); s.buffer = b; f.type = 'bandpass'; f.frequency.value = hz; f.Q.value = .7; g.gain.value = vol; s.connect(f).connect(g).connect(c.destination); s.start(c.currentTime + at);
+  }
+  const stamp = at => { tone(150, at, .22, .4, 'sine', 48); rustle(at, .07, .35, 700); };
+  return {
+    toggle() { off = !off; store.set('mute', off ? '1' : ''); label(); if (!off) { ready(); setTimeout(() => tone(660, 0, .1), 60); } },
+    pick() { tone(520, 0, .05, .06); }, tick() { tone(1150, 0, .035, .05, 'square'); },
+    phase(s) {
+      if (s.phase === 'card') { rustle(0, .25, .2); rustle(.18, .2, .15); }
+      else if (s.phase === 'ask' || s.phase === 'answer') tone(440, 0, .09, .08);
+      else if (s.phase === 'reveal') [0, .13, .26, .39].forEach(t => rustle(t, .1, .22, 3200));
+      else if (s.phase === 'talk') { tone(392, 0, .16); tone(523, .14, .24); }
+      else if (s.phase === 'vote' || s.phase === 'revote') { tone(294, 0, .2, .14); tone(294, .26, .3, .14); }
+      else if (s.phase === 'last') stamp(.1);
+      else if (s.phase === 'result') { if (!s.result.caught) stamp(.1); const won = s.result.points[s.me] > 0; (won ? [523, 659, 784] : [392, 330, 262]).forEach((f, i) => tone(f, .45 + i * .15, .28, .12)); }
+      else if (s.phase === 'final') [523, 659, 784, 1047].forEach((f, i) => tone(f, i * .14, .4, .13));
+    }
+  };
+})();
+
 // ---------- 화면 ----------
 const caseCard = () => `<section class="paper case"><p class="small quiet">사건 개요</p><h2>${esc(S.case.title)}</h2><p>${esc(S.case.intro)}</p></section>`;
 const opt = (v, text, {off, note} = {}) => `<button class="opt" data-pick="${v}" aria-pressed="${sel === v}" ${off ? 'disabled' : ''}>${esc(text)}${note ? `<em>${esc(note)}</em>` : ''}</button>`;
@@ -79,7 +112,8 @@ const screens = {
     const n = S.players.length, host = S.me === S.host;
     const note = {VOID: '연결이 60초 넘게 끊겨 이번 판은 무효예요. 점수는 그대로예요.', WAITING: '네 명이 다시 모이면 이어서 할 수 있어요.'}[S.notice];
     return [`${note ? `<section class="paper"><p>${note}</p></section>` : ''}<h1 class="serif">목격자 ${n}명 도착</h1>
-      <ul class="seats">${[0, 1, 2, 3].map(i => { const p = S.players.find(p => p.seat === i); return p ? `<li><b>${esc(p.nick)}</b><span class="small quiet">${[p.seat === S.me && '나', p.seat === S.host && '방장', p.online ? '접속 중' : '연결 끊김', S.gameNo > 0 && p.score + '점'].filter(Boolean).join(' · ')}</span></li>` : '<li class="empty">빈자리</li>'; }).join('')}</ul>
+      <ul class="seats">${[0, 1, 2, 3].map(i => { const p = S.players.find(p => p.seat === i); return p ? `<li><b>${esc(p.nick)}</b><span class="small quiet">${[p.seat === S.me && '나', p.seat === S.host && '방장', p.bot ? '컴퓨터' : p.online ? '접속 중' : '연결 끊김', S.gameNo > 0 && p.score + '점'].filter(Boolean).join(' · ')}</span>${p.bot && host ? `<button class="tiny" data-act="unbot" data-seat="${p.seat}" aria-label="${esc(p.nick)} 빼기">빼기</button>` : ''}</li>` : '<li class="empty">빈자리</li>'; }).join('')}</ul>
+      ${host && n < 4 ? `<button class="sub" data-act="bots">빈자리 ${4 - n}개 봇으로 채우기</button>` : ''}${S.players.some(p => p.bot) && S.need < 4 ? '<p class="small quiet">친구가 링크로 들어오면 봇이 자리를 비켜 줘요. 봇도 자기 카드와 공개된 답만 봐요.</p>' : ''}
       <section class="paper"><ol class="rules"><li>네 명 중 한 명은 가짜 목격자입니다.</li><li>진짜는 사실 6개 중 5개, 가짜는 3개를 압니다.</li><li>세 번 묻고 답한 뒤, 모순을 찾아 가짜에게 투표하세요.</li><li>한 사람이 “못 봤어요”를 두 번 하면 가짜입니다.</li></ol><p class="small quiet" style="margin-top:10px">내 화면은 보여 주지 말고, 질문하는 동안에는 답을 말하지 마세요.</p></section>
       <button class="sub" data-act="leave">방 나가기</button>`,
       `<button class="sub" data-act="share">초대 링크 보내기</button>` + (host ? `<button class="main" data-act="start" ${S.players.filter(p => p.online).length < 4 ? 'disabled' : ''}>${n < 4 ? `${4 - n}명 더 필요` : S.gameNo ? '이어서 시작' : '게임 시작'}</button>` : '<button class="main" disabled>방장이 시작해요</button>')];
@@ -124,7 +158,7 @@ const screens = {
   }
 };
 screens.revote = screens.vote;
-function ready(label) { const on = S.ready.includes(S.me); return `<button class="main" data-act="ready" ${on ? 'disabled' : ''}>${on ? '대기 중' : label} ${S.ready.length}/4</button>`; }
+function ready(label) { const on = S.ready.includes(S.me); return `<button class="main" data-act="ready" ${on ? 'disabled' : ''}>${on ? '대기 중' : label} ${S.ready.length}/${S.need}</button>`; }
 
 function render() {
   const [html, foot = ''] = screens[S.phase](), hold = S.card && !['last', 'result', 'final'].includes(S.phase);
@@ -133,11 +167,12 @@ function render() {
   $('#phaseName').textContent = NAMES[S.phase];
   const sig = html + foot + hold;
   if (sig !== view) {
-    const newPhase = main.dataset.key !== S.key; view = sig; main.innerHTML = html; main.dataset.key = S.key;
+    const newPhase = main.dataset.key !== S.key, f = document.activeElement, back = f && (main.contains(f) || dock.contains(f)) && (f.dataset.pick != null ? `[data-pick="${f.dataset.pick}"]` : f.dataset.act && `[data-act="${f.dataset.act}"]`);
+    view = sig; main.innerHTML = html; main.dataset.key = S.key; main.classList.toggle('enter', newPhase); if (newPhase) Sound.phase(S);
     if (!dock.querySelector('.hold') || !hold) { if (holding) hide(); dock.innerHTML = hold ? '<button class="hold" id="hold" aria-describedby="phaseName">누르고 내 카드 보기</button>' : ''; }
     dock.querySelectorAll(':scope>:not(.hold)').forEach(e => e.remove());
     dock.insertAdjacentHTML('beforeend', foot); dock.hidden = !hold && !foot;
-    if (newPhase) scrollTo(0, 0);
+    if (newPhase) scrollTo(0, 0); else if (back) document.querySelector(back)?.focus({preventScroll: true});
     if (busy) lockDock();
   }
   const talk = S.phase === 'talk'; $('#chat').hidden = !talk;
@@ -148,7 +183,7 @@ function render() {
 function clock() {
   const c = $('#clock'), left = deadline ? Math.max(0, deadline - performance.now()) : 0;
   c.hidden = $('#bar').hidden = !deadline; if (!deadline || !S) return;
-  const s = Math.ceil(left / 1000); if (c.textContent !== String(s)) c.textContent = s;
+  const s = Math.ceil(left / 1000); if (c.textContent !== String(s)) { c.textContent = s; if (s > 0 && s <= 5 && ['ask', 'answer', 'vote', 'revote', 'last'].includes(S.phase) && sel == null && !((S.ask || S.answer || S.vote || {}).picked ?? null) !== null) Sound.tick(); }
   c.classList.toggle('hurry', s <= 5); $('#bar i').style.transform = `scaleX(${Math.min(1, left / 1000 / SECS[S.phase])})`;
   if (left < 1200 && sel != null && !busy && autoSent !== S.key) { autoSent = S.key; submit(); } // 고르고 확인을 못 누른 경우
 }
@@ -183,10 +218,13 @@ async function share() {
 }
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
-  if (b.dataset.pick != null) { sel = Number(b.dataset.pick); return render(); }
+  if (b.dataset.pick != null) { Sound.pick(); sel = Number(b.dataset.pick); return render(); }
   switch (b.dataset.act) {
     case 'share': return share();
     case 'start': return act('start_game');
+    case 'bots': return act('set_bots');
+    case 'unbot': return act('set_bots', {p_seat: Number(b.dataset.seat)});
+    case 'mute': return Sound.toggle();
     case 'ready': return act('set_ready', {p_key: S.key});
     case 'ask': case 'answer': case 'vote': case 'last': return submit();
     case 'leave': if (confirm('방에서 나갈까요?')) { await call('leave_room', {p_code: code}); location.replace(location.pathname + location.search); } return;
@@ -197,12 +235,13 @@ $('#chatForm').addEventListener('submit', async e => { e.preventDefault(); const
 function home(invite) {
   S = null; $('#top').hidden = true; dock.hidden = true; view = '';
   main.innerHTML = `<div class="home"><div><h1 class="serif">거짓말<br>탐정</h1><div class="witness" aria-hidden="true"><span>가</span><span>나</span><span class="odd">?</span><span>라</span></div><p>네 명이 같은 사건을 봤다. 그중 한 명은 거짓말을 한다.</p></div>
-    <form class="paper" id="enter"><label>닉네임<input name="nick" maxlength="8" required autocomplete="nickname" value="${esc(store.get('nick'))}" placeholder="8자까지"></label><button class="main">${invite ? '초대받은 방 들어가기' : '방 만들기'}</button><p class="small quiet">${invite ? '회원가입 없이 바로 들어가요.' : '방을 만든 뒤 친구 3명에게 링크를 보내세요.'}</p></form></div>`;
+    <form class="paper" id="enter"><label>닉네임<input name="nick" maxlength="8" required autocomplete="nickname" value="${esc(store.get('nick'))}" placeholder="8자까지"></label><button class="main">${invite ? '초대받은 방 들어가기' : '방 만들기'}</button>${invite ? '' : '<button class="sub" value="solo">봇 3명과 바로 하기</button>'}<p class="small quiet">${invite ? '회원가입 없이 바로 들어가요.' : '방을 만들면 친구를 부르거나 빈자리를 봇으로 채울 수 있어요.'}</p></form></div>`;
   $('#enter').addEventListener('submit', async e => {
-    e.preventDefault(); if (busy) return; busy = true; const btn = e.target.querySelector('button'); btn.disabled = true;
+    e.preventDefault(); if (busy) return; busy = true; const btns = e.target.querySelectorAll('button'), solo = e.submitter?.value === 'solo'; btns.forEach(b => b.disabled = true);
     const n = e.target.nick.value.trim(); store.set('nick', n);
-    if (await login()) { if (invite) code = invite; await call(invite ? 'join_room' : 'create_room', invite ? {p_code: invite, p_nick: n} : {p_nick: n}); }
-    busy = false; btn.disabled = false; if (S) { view = ''; render(); }
+    if (await login()) { if (invite) code = invite; await call(invite ? 'join_room' : 'create_room', invite ? {p_code: invite, p_nick: n} : {p_nick: n});
+      if (solo && S) { await call('set_bots', {p_code: code}); await call('start_game', {p_code: code}); } }
+    busy = false; btns.forEach(b => b.disabled = false); if (S) { view = ''; render(); }
   });
 }
 async function login() {
@@ -225,7 +264,7 @@ setInterval(clock, 200);
 let last = 0;
 setInterval(async () => {
   if (!S || busy) return; const now = performance.now(), due = deadline && now > deadline + 150;
-  if (now - last > (due ? 900 : 5000)) { last = now; const r = await call('get_state', {p_code: code}, true); if (r?.error === 'NOT_MEMBER') { toast('방에서 나왔거나 방이 사라졌어요.'); code = ''; history.replaceState(null, '', location.pathname + location.search); home(''); } }
+  if (now - last > (due ? 900 : S.phase === 'talk' && S.players.some(p => p.bot) ? 2500 : 5000)) { last = now; const r = await call('get_state', {p_code: code}, true); if (r?.error === 'NOT_MEMBER') { toast('방에서 나왔거나 방이 사라졌어요.'); code = ''; history.replaceState(null, '', location.pathname + location.search); home(''); } }
 }, 300);
 boot();
 })();
